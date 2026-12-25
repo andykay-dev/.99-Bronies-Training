@@ -28,7 +28,7 @@ import {
 import {
   generateRacePlan,
   FUEL_LOOKUP, DEFAULT_STRATEGY, DEFAULT_LEG,
-  parseAidStations, parseBulkCheckpoints,
+  parseAidStations, parseBulkCheckpoints, parseCourseNarrative,
   planRun,
 } from "@bronies/race-engine";
 
@@ -6428,11 +6428,14 @@ function RaceDayScreen({ racePlan, onChange, nutritionLib = [], onNutritionLibAd
   const [importMode, setImportMode]   = useState(null); // null | "structured" | "bulk"
   const [pasteText, setPasteText]     = useState("");
   const [parseErrors, setParseErrors] = useState([]);
+  const [importNotice, setImportNotice] = useState([]);
 
   function handleImport() {
     const result = importMode === "structured"
       ? parseAidStations(pasteText)
-      : parseBulkCheckpoints(pasteText);
+      : importMode === "narrative"
+        ? parseCourseNarrative(pasteText)
+        : parseBulkCheckpoints(pasteText);
     if (result.legs.length === 0) {
       setParseErrors(result.errors.length ? result.errors : ["No checkpoints found — check the format."]);
       return;
@@ -6441,6 +6444,7 @@ function RaceDayScreen({ racePlan, onChange, nutritionLib = [], onNutritionLibAd
     setPasteText("");
     setImportMode(null);
     setParseErrors([]);
+    setImportNotice(result.meta?.estimated ? result.errors : []);
   }
 
   function closeImport() {
@@ -6549,6 +6553,16 @@ function RaceDayScreen({ racePlan, onChange, nutritionLib = [], onNutritionLibAd
           Add all at once from your race guide, or one by one below.
         </div>
 
+        {importNotice.length > 0 && !importMode && (
+          <div style={{ marginBottom:10, padding:"8px 10px", background:"var(--gold-light, #fff8e1)",
+            border:"1px solid var(--gold-dark)", borderRadius:"var(--r)",
+            fontSize:11, color:"var(--ink)", lineHeight:1.6 }}>
+            {importNotice.map((e, i) => <div key={i}>⚠ {e}</div>)}
+            <button className="btn btn-g btn-sm" style={{ marginTop:6 }}
+              onClick={() => setImportNotice([])}>Got it</button>
+          </div>
+        )}
+
         {/* Mode picker — shown when no mode is active */}
         {!importMode && (
           <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
@@ -6604,6 +6618,13 @@ function RaceDayScreen({ racePlan, onChange, nutritionLib = [], onNutritionLibAd
                 </div>
               </button>
             </div>
+            <button className="btn btn-o" style={{ textAlign:"left", padding:"10px 12px" }}
+              onClick={() => setImportMode("narrative")}>
+              <div style={{ fontWeight:700, fontSize:12 }}>📖 Course description</div>
+              <div style={{ fontSize:10, color:"var(--ink3)", marginTop:2, fontWeight:400 }}>
+                Paragraph text like “…climb to Aid Station 1, then down to Aid Station 2…” — we pull out the order
+              </div>
+            </button>
           </div>
         )}
 
@@ -6613,14 +6634,16 @@ function RaceDayScreen({ racePlan, onChange, nutritionLib = [], onNutritionLibAd
             <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center",
               marginBottom:8 }}>
               <div style={{ fontSize:12, fontWeight:700, color:"var(--accent)" }}>
-                {importMode === "structured" ? "📋 Paste race guide" : "📝 Quick list"}
+                {importMode === "structured" ? "📋 Paste race guide" : importMode === "narrative" ? "📖 Course description" : "📝 Quick list"}
               </div>
               <button className="btn btn-g btn-sm" onClick={closeImport}>Cancel</button>
             </div>
 
             <textarea
               className="inp"
-              placeholder={importMode === "structured"
+              placeholder={importMode === "narrative"
+                ? "Paste the course description paragraphs from the race website…\n\n“…a solid 1km climb to Aid Station 1… leg it downhill past Aid Station 2 to the Aid Station 3 turnaround…”"
+                : importMode === "structured"
                 ? "Paste the full aid station section from your race guide…\n\nAid Station | Bangalore Road | 21.4km\nSection Stats: 5.6km | +525m | -115m\nCut-off: 10:30am | 4 hours\nSupport Crew: ❌\nDrop Bags: ✅\nToilet: ✅\n\nWater Point | Langleys Road | 46.2km\n..."
                 : "One checkpoint per line — name, section distance, elevation gain.\nAny of these formats work:\n\nDairyville, 14.9km, +400m\nBangalore Road 5.6km 525m\nUrumbilum Creek | 6.1km | +230m\nFinish 3.8km 35m"}
               value={pasteText}
