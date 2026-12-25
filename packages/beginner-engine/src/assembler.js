@@ -25,18 +25,22 @@ import {
 } from "@bronies/engine-core";
 import {
   SESSION_RATIOS, BEGINNER_PACE,
-  SINGLE_SESSION_CAP_RATIO, FREQUENCY_STEP_WEEKS, NEW_DAY_RATIO,
+  SINGLE_SESSION_CAP_RATIO, FREQUENCY_STEP_WEEKS, NEW_DAY_RATIO, NEW_DAY_MAX_KM,
 } from "./constants.js";
 import {
   parseCurrentKm, parseTargetKm, parseTimeline,
-  buildBeginnerSession, restSession, buildRaceDaySession,
+  buildBeginnerSession, restSession, strengthSession, buildRaceDaySession,
 } from "./sessions.js";
 
 // Local slot helpers (beginner plans only distinguish "rest" vs "run day")
 function isRunDay(slotValue) {
   if (!slotValue) return false;
   const v = Array.isArray(slotValue) ? slotValue[0] : slotValue;
-  return v && v !== "rest";
+  return v && v !== "rest" && v !== "strength";
+}
+function isStrengthOnlyDay(slotValue) {
+  const v = Array.isArray(slotValue) ? slotValue[0] : slotValue;
+  return v === "strength";
 }
 
 // ── Weekly encouragement notes ──────────────────────────────────
@@ -127,15 +131,42 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
     return Math.max(BEGINNER_PACE.min, Math.min(BEGINNER_PACE.max, paces.ep));
   })();
 
-  const runDays = DAYS.filter(d => isRunDay(dayPlan[d.id])).map(d => d.id);
+  // Run days in calendar order — but if the user designated a "Long(er)" day
+  // in their week planner, it leads the list and becomes the hero day: the
+  // one that carries the volume growth week to week. Everything else stays
+  // a shorter supporting run.
+  const allRunDays = DAYS.filter(d => isRunDay(dayPlan[d.id])).map(d => d.id);
+  const slotOf = id => {
+    const v = dayPlan[id];
+    return Array.isArray(v) ? v[0] : v;
+  };
+  // parkrun days are a fixed 5km standing commitment — many people's whole
+  // goal is Saturday parkrun. They're prescribed every week as-is and sit
+  // OUTSIDE the growth logic: the building happens on the other run days.
+  const parkrunDays = allRunDays.filter(id => slotOf(id) === "parkrun");
+  const growthPool  = allRunDays.filter(id => slotOf(id) !== "parkrun");
+  const longDays = growthPool.filter(id => slotOf(id) === "long");
+  const runDays = longDays.length > 0
+    ? [...longDays, ...growthPool.filter(id => slotOf(id) !== "long")]
+    : growthPool;
 
   // Days are unlocked one at a time as frequency ramps, in calendar order.
   // Each unlocked day tracks its OWN longest session so far — a newly-added
   // day starts short and grows independently; it never inherits the
   // established ("hero") day's distance.
-  let unlockedOrder = runDays.slice(0, Math.min(startFreq, runDays.length));
+  // If a parkrun day exists, it occupies one of the current-frequency slots
+  // (it's the run they already do); growth days fill the rest — and since
+  // they're the "additional" runs alongside an established 5km, they start
+  // at a comfortable 3-4km instead of the full baseline.
+  const growthSlots = Math.max(parkrunDays.length > 0 ? startFreq - parkrunDays.length : startFreq,
+                               parkrunDays.length > 0 && runDays.length > 0 ? 1 : 0);
+  let unlockedOrder = runDays.slice(0, Math.min(Math.max(growthSlots, 0), runDays.length));
+  const growthStartKm = parkrunDays.length > 0
+    ? Math.max(1, Math.min(NEW_DAY_MAX_KM, Math.round(startKm * NEW_DAY_RATIO * 10) / 10))
+    : startKm;
   const longestByDay = {};
-  unlockedOrder.forEach(id => { longestByDay[id] = startKm; });
+  unlockedOrder.forEach(id => { longestByDay[id] = growthStartKm; });
+  let lastAddWeek = 0; // week the last extra day was added (0 = none yet → first add lands week 2)
 
   const result = [];
   let peakTrained = startKm; // longest single session actually prescribed — for race-day honesty
@@ -145,31 +176,39 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
     const pct = wn / weeks;
     const isRaceWeek  = raceWeekNum !== null && wn === raceWeekNum;
     const isTaperWeek = raceWeekNum !== null && wn === raceWeekNum - 1;
-    const isDown     = isTaperWeek || (wn % 3 === 0 && wn < weeks - 1);
+    // Modulo recovery week — but never immediately before the taper, or the
+    // plan ends on two reduced weeks back-to-back and the build stalls.
+    const preTaper   = raceWeekNum !== null && wn === raceWeekNum - 2;
+    const isDown     = isTaperWeek || (wn % 3 === 0 && wn < weeks - 1 && !preTaper);
     const isFinalStretch = wn >= weeks - 1; // positional only — used for gating, not messaging
 
-    // Frequency ramp: hold for FREQUENCY_STEP_WEEKS before adding a day,
-    // never during a down week or the closing stretch, never past maxFreq
-    // or past the days the user actually made available.
+    // Frequency ramp: the first extra day comes in at week 2 (it starts
+    // short, so the load bump is small — waiting weeks for it just stalls
+    // the plan on short timelines), then hold FREQUENCY_STEP_WEEKS between
+    // additions. Never during a down week or the closing stretch, never
+    // past maxFreq or past the days the user actually made available.
     let freqJustIncreased = false;
     if (wn > 1 && !isDown && !isFinalStretch &&
-        (wn - 1) % FREQUENCY_STEP_WEEKS === 0 &&
+        wn - lastAddWeek >= FREQUENCY_STEP_WEEKS - 1 &&
         unlockedOrder.length < maxFreq &&
         unlockedOrder.length < runDays.length) {
       const nextDay = runDays[unlockedOrder.length];
       unlockedOrder = [...unlockedOrder, nextDay];
       longestByDay[nextDay] = 0; // no history yet — sized explicitly below
       freqJustIncreased = true;
+      lastAddWeek = wn;
     }
 
     const heroDay = unlockedOrder[0];
 
     // ── Race week: everything is in service of race day ──────────
+    // Checked BEFORE the no-growth-day fallback below — a real booked race
+    // must always win, even for a parkrun-only profile with no Long(er) day.
     // 1–2 short shakeout runs earlier in the week (never the day before),
     // the race itself on its actual calendar day, rest everywhere else.
     if (isRaceWeek) {
       const sessions = {};
-      DAYS.forEach(d => { sessions[d.id] = restSession(); });
+      DAYS.forEach(d => { sessions[d.id] = isStrengthOnlyDay(dayPlan[d.id]) ? strengthSession() : restSession(); });
 
       const raceDayIdx = DAYS.findIndex(d => d.id === raceDayId);
       const shakeoutDays = unlockedOrder
@@ -203,12 +242,49 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
       continue;
     }
 
+    // No growth day at all — e.g. the user selected ONLY parkrun and no
+    // Long(er)/Easy day. parkrun stays fixed at 5km by design (it's a real
+    // weekly commitment, not a training variable), so if the goal is
+    // further than that, nothing here can carry the ramp toward it. Build
+    // the week from just parkrun/strength/rest and say so honestly rather
+    // than silently computing a phantom session nobody sees. (Race week is
+    // handled above and always wins, even with no growth day.)
+    if (!heroDay) {
+      const sessions = {};
+      DAYS.forEach(d => { sessions[d.id] = isStrengthOnlyDay(dayPlan[d.id]) ? strengthSession() : restSession(); });
+      parkrunDays.forEach(dayId => {
+        const base = buildBeginnerSession(5, pct, ep, false);
+        sessions[dayId] = {
+          ...base, wtype: "parkrun", label: "parkrun — 5km 🌳",
+          detail: base.detail + "\n\n🌳 It's parkrun — walk breaks are completely normal there, and finishing is the whole point. Tail walker's got your back.",
+        };
+      });
+      const totalKm = Math.round(
+        DAYS.reduce((sum, d) => sum + (sessions[d.id]?.distance || 0), 0) * 10
+      ) / 10;
+      const needsMoreDays = goalKm > 5.25;
+      result.push({
+        weekNum: wn, phase: "BASE", startDate: dateFromAnchor(planAnchor, i),
+        isDown: false, isPeakLong: false, weekLabel: "Build",
+        sessions, totalKm, longRunMins: 0,
+        note: needsMoreDays
+          ? `📍 Only parkrun is selected as a run day, so there's nothing to build toward ${goalKm}km on. Add a Long(er) or Easy day in your week planner if you want to grow past parkrun.`
+          : "🌳 Parkrun day. Nothing to build here on purpose — this is the whole plan.",
+        volumeWarning: null,
+      });
+      continue;
+    }
+
     // Hero day carries the plan's overall ramp toward goalKm, capped
     // against its OWN longest session so far (the evidence-based guard).
     const rampProgress = Math.min(1, (wn - 1) / Math.max(1, weeks - 2));
     const desiredHeroKm = startKm + rampProgress * (goalKm - startKm);
     let heroKm = Math.min(desiredHeroKm, longestByDay[heroDay] * SINGLE_SESSION_CAP_RATIO);
-    if (isDown) heroKm = Math.max(startKm, heroKm * 0.8);
+    // Down-week floor: relative to the growth day's own starting point —
+    // with a parkrun anchoring the week, the growth day starts small, and
+    // flooring at the overall baseline would make recovery weeks LONGER
+    // than the build weeks around them.
+    if (isDown) heroKm = Math.max(growthStartKm * 0.8, heroKm * 0.8);
     heroKm = Math.min(goalKm, Math.round(heroKm * 10) / 10);
     if (!isDown) {
       longestByDay[heroDay] = Math.max(longestByDay[heroDay], heroKm);
@@ -219,8 +295,16 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
     const secondaryRatios = sessionRatios.slice(0, -1); // hero owns the trailing 1.0
 
     const sessions = {};
-    DAYS.forEach(d => { sessions[d.id] = restSession(); });
+    DAYS.forEach(d => { sessions[d.id] = isStrengthOnlyDay(dayPlan[d.id]) ? strengthSession() : restSession(); });
     sessions[heroDay] = buildBeginnerSession(heroKm, pct, ep, wn === 1);
+    if (longDays.length > 0 && sessions[heroDay].wtype !== "rest") {
+      // Show it as the Long(er) day — the mountain, not just another easy run.
+      sessions[heroDay] = {
+        ...sessions[heroDay],
+        wtype: "long",
+        label: sessions[heroDay].label.replace("Easy Run", "Long(er) Run"),
+      };
+    }
 
     // "Goal week" is about actually reaching the goal distance, not just
     // being positionally near the end of the plan. If the single-session
@@ -229,7 +313,13 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
     // honestly rather than claiming a goal that wasn't reached.
     // In race-anchored mode neither applies to build weeks: the race week
     // itself (handled above) is the goal, whatever the training peak was.
-    const isGoalWeek = raceWeekNum === null && isFinalStretch && heroKm >= goalKm * 0.95;
+    // A weekly parkrun at/above the goal distance means the goal is already
+    // being run every Saturday — that IS the goal met, whatever the other
+    // days build to. Threshold has a small tolerance so a 9.4km peak
+    // against a 10km goal isn't declared a failure over rounding.
+    const parkrunMeetsGoal = parkrunDays.length > 0 && goalKm <= 5.05;
+    const isGoalWeek = raceWeekNum === null && isFinalStretch &&
+      (parkrunMeetsGoal || heroKm >= goalKm * 0.95 - 0.2);
     const fellShort  = raceWeekNum === null && isFinalStretch && !isGoalWeek;
 
     unlockedOrder.forEach((dayId, idxFromOldest) => {
@@ -237,9 +327,10 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
 
       const isNewThisWeek = freqJustIncreased && dayId === unlockedOrder[unlockedOrder.length - 1];
       if (isNewThisWeek) {
-        // Starts short and easy on purpose — about half the hero day —
-        // then builds its own history from here, independently, next week.
-        const sessKm = Math.max(0.5, Math.round(heroKm * NEW_DAY_RATIO * 10) / 10);
+        // Starts comfortably short on purpose — ~70% of the growth day,
+        // never over 4km at introduction — then builds its own history
+        // from here, independently, next week.
+        const sessKm = Math.max(0.5, Math.min(NEW_DAY_MAX_KM, Math.round(heroKm * NEW_DAY_RATIO * 10) / 10));
         longestByDay[dayId] = sessKm;
         sessions[dayId] = buildBeginnerSession(sessKm, pct, ep, false);
         return;
@@ -253,11 +344,23 @@ export function generateBeginnerPlan(profile, feedbackMap = {}) {
       const ratio = secondaryRatios[ratioIdx] ?? 0.7;
 
       const desired = heroKm * ratio;
-      let sessKm = Math.min(desired, (longestByDay[dayId] || startKm * NEW_DAY_RATIO) * SINGLE_SESSION_CAP_RATIO);
+      let sessKm = Math.min(desired, (longestByDay[dayId] || Math.min(NEW_DAY_MAX_KM, startKm * NEW_DAY_RATIO)) * SINGLE_SESSION_CAP_RATIO);
       if (isDown) sessKm = sessKm * 0.8;
       sessKm = Math.max(0.5, Math.round(sessKm * 10) / 10);
       if (!isDown) longestByDay[dayId] = Math.max(longestByDay[dayId] || 0, sessKm);
       sessions[dayId] = buildBeginnerSession(sessKm, pct, ep, false);
+    });
+
+    // Fixed parkrun session(s) — 5km every week, walk breaks welcome.
+    parkrunDays.forEach(dayId => {
+      const base = buildBeginnerSession(5, pct, ep, false);
+      sessions[dayId] = {
+        ...base,
+        wtype: "parkrun", // own type — BRONIES stays Wed/Fri-only everywhere else in the app
+        label: "parkrun — 5km 🌳",
+        detail: base.detail +
+          "\n\n🌳 It's parkrun — walk breaks are completely normal there, and finishing is the whole point. Tail walker's got your back.",
+      };
     });
 
     const totalKm = Math.round(

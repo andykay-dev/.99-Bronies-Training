@@ -8,6 +8,7 @@ export { computeLegFuelling } from "./fuelling.js";
 export { recommendGear }      from "./gear.js";
 export { recommendAidStationFuel } from "./aidStationFuel.js";
 export { parseAidStations, parseBulkCheckpoints } from "./parseAidStations.js";
+export { parseCourseNarrative } from "./parseCourseNarrative.js";
 export { planRun }            from "./planRun.js";
 
 export {

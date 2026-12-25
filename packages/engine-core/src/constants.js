@@ -53,6 +53,7 @@ export const SLOT_TYPES = {
   easy:     { label: "Easy Run",          icon: "🦶", color: "#1a56db", desc: "Conversational pace, recovery" },
   long:     { label: "Long Run",          icon: "🏔", color: "#5b2d8e", desc: "Time on feet — the cornerstone session" },
   bronies:  { label: "BRONIES",           icon: "☕", color: "#1a472a", desc: "The 7.99km Bronie social run — coffee after" },
+  parkrun:  { label: "parkrun",           icon: "🌳", color: "#2d6a4f", desc: "Saturday 5km — walk breaks welcome" },
   strength: { label: "Strength Training", icon: "🏋", color: "#8B0000", desc: "Chat to the Bronies about what you SHOULD be doing" },
   rest:     { label: "Rest",              icon: "💤", color: "#9a9a9a", desc: "Recovery — protect the gains" },
 };

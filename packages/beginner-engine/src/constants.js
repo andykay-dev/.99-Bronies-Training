@@ -69,7 +69,10 @@ export const BEGINNER_PACE = {
 //    adding full-size sessions on new days immediately.
 export const SINGLE_SESSION_CAP_RATIO = 1.10; // a session may not exceed 110% of the longest run so far
 export const FREQUENCY_STEP_WEEKS     = 3;    // wait this many weeks before adding another run day
-export const NEW_DAY_RATIO            = 0.5;  // a newly-added day starts at ~50% of that week's peak session
+export const NEW_DAY_RATIO            = 0.7;  // a newly-added day starts at ~70% of the growth day…
+export const NEW_DAY_MAX_KM           = 4;    // …but never over 4km at introduction — a 5km-baseline
+                                              // runner adds a comfortable 3–4km run, not a token 2km jog
+                                              // and not a second full-length session
 
 // Fraction of plan spent in walk/run before switching to continuous running.
 export const WALK_RUN_FRACTION = 0.4;

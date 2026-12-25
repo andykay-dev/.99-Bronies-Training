@@ -164,7 +164,34 @@ function pickWorkout(W, wn, dayId, slotIdx, isTrail, hillAccess, isDown, forcedS
   }
   if (forcedSubtype === "fartlek")   return W.fartlek(Math.min(mins, 28 + Math.floor(wn / 3) * 3));
   if (forcedSubtype === "intervals") return pickIntervalByPhase(W, wn, slotIdx, phase || "BUILD", mins);
-  if (forcedSubtype === "tempo")     return W.tempo(Math.min(mins - 20, 15 + Math.floor(wn / 3) * 3));
+  if (forcedSubtype === "tempo") {
+    const naturalMin = 15 + Math.floor(wn / 3) * 3;
+    const base = W.tempo(naturalMin, 2, 2);       // default WU/CD
+    const wuCdMinsAt2 = base.estMins - naturalMin; // real WU+CD cost at 2km/2km, at this runner's easy pace
+    if (mins >= base.estMins) {
+      // Spare time — stretch the warm-up/cool-down to use it, tempo block
+      // itself stays exactly what the plan calls for this week.
+      const probe = W.tempo(naturalMin, 3, 3);     // +1km each side, to derive the easy-pace cost per km
+      const spareMin = mins - base.estMins;
+      const minsPerKmPair = Math.max(1, probe.estMins - base.estMins); // minutes per +1km on EACH side (2→3 = +1km each)
+      const extraKmEachSide = spareMin / minsPerKmPair;
+      const wuKm = Math.round((2 + extraKmEachSide) * 10) / 10;
+      const cdKm = Math.round((2 + extraKmEachSide) * 10) / 10;
+      return W.tempo(naturalMin, wuKm, cdKm);
+    }
+    // Not enough time for the full plan-driven tempo — shrink both the
+    // warm-up/cool-down AND the tempo block to fit, rather than only
+    // trimming tempo minutes (a fixed 2km/2km WU/CD alone can exceed a
+    // genuinely short budget on its own). Floors at something still real.
+    const p1 = W.tempo(10, 1, 1); // 1km each side
+    const p2 = W.tempo(10, 2, 2); // 2km each side
+    const minsPerKmEachSide = Math.max(1, p2.estMins - p1.estMins); // real easy-pace cost of +1km on each side
+    const wuCdBudgetMin = mins * 0.35; // spend ~35% of a tight budget on WU+CD combined, rest on the tempo itself
+    const kmEachSide = Math.max(1, Math.round(((wuCdBudgetMin / 2) / minsPerKmEachSide) * 10) / 10);
+    const shrunkBase = W.tempo(10, kmEachSide, kmEachSide);
+    const availableTempoMin = Math.max(5, Math.round(mins - (shrunkBase.estMins - 10)));
+    return W.tempo(Math.min(naturalMin, availableTempoMin), kmEachSide, kmEachSide);
+  }
 
   if (isDown) {
     const downPool = [
@@ -333,16 +360,41 @@ function buildEventPlan(profile, event, dayPlan, fb) {
     if (isRaceWk) {
       const sessions = {};
       DAYS.forEach(d => { sessions[d.id] = W.rest(); });
-      sessions.mon = { ...W.easyRun(30), label: "Race Week Opener", summary: "30min easy + 4 strides — remind legs how to move" };
-      sessions.wed = { ...W.easyRun(25), label: "Shakeout + Strides", summary: "25min easy + 3×1min fast — 3 days out" };
-      sessions.sat = W.raceDay(event.name, event.distance);
+
+      // Race day comes from the actual event date, not an assumed Saturday —
+      // events run on any day of the week.
+      const raceDate = event.date ? new Date(event.date + "T00:00:00") : null;
+      const raceDayIdx = raceDate && !isNaN(raceDate)
+        ? (raceDate.getDay() + 6) % 7 // JS Sunday=0 → DAYS' Monday-first index
+        : 5; // fallback: Saturday, matching prior behaviour if no valid date
+      const raceDayId = DAYS[raceDayIdx].id;
+
+      // Opener ~5 days out, shakeout ~3 days out — clamped so they never
+      // land on or after race day itself, whichever day the race falls on.
+      // Races early in the week (Mon/Tue) may not have room for a shakeout
+      // at all — that's fine, it's just skipped rather than pushed past
+      // race day.
+      const openerIdx = Math.max(0, raceDayIdx - 5);
+      const shakeoutIdx = Math.max(openerIdx + 1, raceDayIdx - 3);
+      const hasOpener   = openerIdx !== raceDayIdx;
+      const hasShakeout = shakeoutIdx < raceDayIdx && shakeoutIdx !== openerIdx;
+      if (hasOpener) {
+        sessions[DAYS[openerIdx].id] = { ...W.easyRun(30), label: "Race Week Opener", summary: "30min easy + 4 strides — remind legs how to move" };
+      }
+      if (hasShakeout) {
+        sessions[DAYS[shakeoutIdx].id] = { ...W.easyRun(25), label: "Shakeout + Strides", summary: "25min easy + 3×1min fast — a few days out" };
+      }
+      sessions[raceDayId] = W.raceDay(event.name, event.distance);
+
       return {
         weekNum: wn, phase, startDate, isDown: false, isRaceWeek: true, isPeakLong: false,
         weekLabel: "Race Week",
         sessions,
-        totalKm: Math.round(sessions.mon.distance + sessions.wed.distance + (parseFloat(event.distance) || 0)),
+        totalKm: Math.round(
+          DAYS.reduce((sum, d) => sum + (sessions[d.id]?.distance || 0), 0)
+        ),
         longRunMins: 0,
-        note: "🏁 Race week — protect your legs Mon–Fri. Everything you need is already in the tank.",
+        note: "🏁 Race week — protect your legs before race day. Everything you need is already in the tank.",
       };
     }
 

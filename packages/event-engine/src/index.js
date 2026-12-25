@@ -22,7 +22,7 @@ export {
   hasStrength,
   isWorkoutSlot,
   parseEditableSession,
-  regenerateFromReps,
+  regenerateEditedSession,
   makeW,
 } from "./sessions.js";
 

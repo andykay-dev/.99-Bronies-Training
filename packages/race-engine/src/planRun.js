@@ -152,6 +152,11 @@ export function planRun(input) {
     vestItems = Math.max(1, Math.round(availableWindow / activeIntervalMins));
   }
 
+  // What you'll ACTUALLY be consuming, based on your real chosen items and
+  // timing — as distinct from totalCarbsG (the target/recommended figure).
+  const actualCarbsG   = Math.round(vestItems * perItem);
+  const actualCarbRate = durationMins > 0 ? Math.round((actualCarbsG / durationMins) * 60) : 0;
+
   // ── Fluid ─────────────────────────────────────────────────
   const heatMultiplier = { cool:0.8, mild:1.0, warm:1.25, hot:1.5 }[conditions] ?? 1.0;
   const fluidMl = Math.round((durationMins / 60) * FLUID_TARGET_PER_HOUR * heatMultiplier);
@@ -203,6 +208,23 @@ export function planRun(input) {
     tips.push(`${activeIntervalMins}min interval — each item needs to cover ~${Math.round(carbsPerItem)}g. Make sure your chosen fuel has enough carbs per serve.`);
   }
 
+  // Comparison message: what your actual picks + timing deliver, against
+  // the recommended rate for an effort this long.
+  let fuelMessage;
+  if (totalCarbsG < 1) {
+    fuelMessage = "Water only — no fuelling needed for this one.";
+  } else {
+    const gap = actualCarbRate - carbRate;
+    const rateStr = `~${actualCarbRate}g/hr from your picks (recommended ~${carbRate}g/hr for this run)`;
+    if (Math.abs(gap) <= 8) {
+      fuelMessage = `On target — ${rateStr}.`;
+    } else if (gap < 0) {
+      fuelMessage = `A bit under — ${rateStr}. A shorter interval or an extra item would close the gap.`;
+    } else {
+      fuelMessage = `A bit over — ${rateStr}. Not a problem occasionally, but space items out more if your gut's not used to this rate.`;
+    }
+  }
+
   return {
     distKm,
     paceSecKm,
@@ -214,6 +236,9 @@ export function planRun(input) {
     vestItems,
     flasks,
     carbsNote,
+    fuelMessage,
+    actualCarbsG,
+    actualCarbRate,
     timings,
     tips,
     recommendedIntervalMins,

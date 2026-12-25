@@ -14,6 +14,7 @@ export {
   parseTimeline,
   buildBeginnerSession,
   restSession,
+  strengthSession,
 } from "./sessions.js";
 
 // Beginner-specific constants

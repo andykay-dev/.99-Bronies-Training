@@ -84,7 +84,7 @@ function avgCarbsPerSolid(solids) {
  * @returns {LegFuel}
  */
 export function computeLegFuelling(leg, totalDistKm, strategy) {
-  const { targetHours, fuelInventory } = strategy;
+  const { targetHours, fuelInventory, fuelIntervalMins } = strategy;
 
   const segmentProportion = leg.km / totalDistKm;
   const baseLegMins = targetHours * 60 * segmentProportion;
@@ -92,7 +92,7 @@ export function computeLegFuelling(leg, totalDistKm, strategy) {
   const legMins = baseLegMins + climbDelayMins;
 
   const legHours = legMins / 60;
-  const carbsG   = legHours * CARB_TARGET_PER_HOUR;
+  const carbsG   = legHours * CARB_TARGET_PER_HOUR;   // target — what's recommended
   const fluidMl  = legHours * FLUID_TARGET_PER_HOUR;
 
   // Split inventory — drink mixes fill flasks at aid stations and aren't
@@ -108,10 +108,28 @@ export function computeLegFuelling(leg, totalDistKm, strategy) {
     : 0;
   const drinkMixCarbsG = drinkMixCarbsPerFlask * flasks;
 
-  // Remaining carbs that must come from solid food
+  // Remaining carbs that must come from solid food, at the recommended rate.
   const solidCarbsNeeded = Math.max(0, carbsG - drinkMixCarbsG);
   const perSolid  = avgCarbsPerSolid(solids);
-  const vestItems = solidCarbsNeeded > 0 ? Math.ceil(solidCarbsNeeded / perSolid) : 0;
+
+  // Recommended feeding interval for THIS leg's solids — spaced so the
+  // items needed land roughly evenly across the leg. Clamped to a sensible
+  // 20–30min window, same convention as the ad-hoc planner.
+  const recommendedIntervalMins = solidCarbsNeeded > 0 && perSolid > 0
+    ? Math.round(Math.max(20, Math.min(30, legMins / Math.ceil(solidCarbsNeeded / perSolid))))
+    : 25;
+  const activeIntervalMins = fuelIntervalMins ?? recommendedIntervalMins;
+
+  // This leg's IDEAL (fractional) share of a fuel item, based on its own
+  // length and the active interval — NOT rounded or floored here. A 10min
+  // leg on a 30min interval genuinely only needs 1/3 of an item; forcing
+  // every leg to a minimum of 1 whole item is what inflates the race-wide
+  // total well past "total time ÷ interval". Final integer counts are
+  // apportioned across ALL legs together in generateRacePlan(), so the sum
+  // always matches the honest race-wide total.
+  const rawItemShare = solidCarbsNeeded > 0 && activeIntervalMins > 0
+    ? legMins / activeIntervalMins
+    : 0;
 
   // Build a human note for the leg card about how the carb target is split
   let drinkMixNote = null;
@@ -130,12 +148,54 @@ export function computeLegFuelling(leg, totalDistKm, strategy) {
     gainM:         leg.gainM,
     stock:         leg.stock,
     legMins:       Math.round(legMins * 10) / 10,
+    legHours,
     carbsG:        Math.round(carbsG * 10) / 10,
     fluidMl:       Math.round(fluidMl),
-    vestItems,
     flasks,
     drinkMixNote,  // shown on leg card below the nutrition row
     drinkMixCarbsG: Math.round(drinkMixCarbsG),
     solidCarbsNeeded: Math.round(solidCarbsNeeded),
+    perSolid,
+    recommendedIntervalMins,
+    activeIntervalMins,
+    rawItemShare,
+    targetCarbRate: Math.round(CARB_TARGET_PER_HOUR),
+  };
+}
+
+/**
+ * Finalize a leg's fuelling once its vestItems count has been apportioned
+ * across the whole race (see generateRacePlan) — computes what will
+ * actually be consumed given that real integer item count, and the
+ * comparison message.
+ */
+export function finalizeLegFuelling(base, vestItems) {
+  const actualSolidCarbsG = vestItems * base.perSolid;
+  const actualCarbsG      = Math.round((base.drinkMixCarbsG + actualSolidCarbsG) * 10) / 10;
+  const actualCarbRate    = base.legHours > 0 ? Math.round(actualCarbsG / base.legHours) : 0;
+
+  let fuelMessage;
+  if (base.carbsG < 1) {
+    fuelMessage = "Short leg — no dedicated fuelling needed here.";
+  } else if (vestItems === 0) {
+    fuelMessage = `Too short for its own item at this interval — covered by what you're carrying from the leg before.`;
+  } else {
+    const gap = actualCarbRate - base.targetCarbRate;
+    const rateStr = `~${actualCarbRate}g/hr (recommended ~${base.targetCarbRate}g/hr for this effort)`;
+    if (Math.abs(gap) <= 8) {
+      fuelMessage = `On target — ${rateStr}.`;
+    } else if (gap < 0) {
+      fuelMessage = `Under-fuelling — ${rateStr}. Consider a shorter interval or an extra item this leg.`;
+    } else {
+      fuelMessage = `Over the recommended rate — ${rateStr}. Fine occasionally, but a stretched-out gut on a long day isn't fun — consider spacing items out more.`;
+    }
+  }
+
+  return {
+    ...base,
+    vestItems,
+    actualCarbsG,
+    actualCarbRate,
+    fuelMessage,
   };
 }

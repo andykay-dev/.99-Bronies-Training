@@ -113,6 +113,22 @@ export function restSession() {
 }
 
 /**
+ * A day marked "Strength" with no run attached. Uses wtype "rest" with a
+ * label containing "Strength" — the same convention the rest of the app
+ * already checks for (isStrength = wtype==="rest" && label.includes("Strength")),
+ * so badges, filters, and stats pick it up correctly rather than treating
+ * it as an ordinary rest day or, worse, a run.
+ */
+export function strengthSession() {
+  return {
+    wtype: "rest", label: "Strength Training", distance: 0, estMins: 30,
+    summary: "Strength — no run today",
+    detail: "🏋 Strength day — bodyweight or gym work, no running. This is real training, not a day off.",
+    garmin: ["No running workout today — strength session."],
+  };
+}
+
+/**
  * Race-day session for a beginner plan anchored to a real event.
  * If the race distance exceeds what training could safely build to
  * (longestTrained × cap), the strategy is explicit run/walk from the gun —

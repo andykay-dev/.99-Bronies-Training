@@ -46,36 +46,52 @@ export function isWorkoutSlot(p) {
 export function parseEditableSession(session) {
   if (!session?.label) return null;
   const lbl = session.label;
+
+  // Duration-based workouts — "18min Tempo", "18min Tempo + Strides", "28min Fartlek"
+  const dm = lbl.match(/^(\d+)min\s+(Tempo(?:\s+\+\s+Strides)?|Fartlek)$/);
+  if (dm) {
+    const mins = parseInt(dm[1], 10);
+    const kind = dm[2];
+    if (kind === "Tempo")             return { kind: "tempo",       unit: "mins", value: mins, min: 8,  max: 45, label: "tempo minutes" };
+    if (kind === "Tempo + Strides")   return { kind: "tempoStrides", unit: "mins", value: mins, min: 8,  max: 40, label: "tempo minutes" };
+    if (kind === "Fartlek")           return { kind: "fartlek",     unit: "mins", value: mins, min: 15, max: 50, label: "total minutes" };
+  }
+
+  // Rep-based workouts — "6×400m Reps", "5×1km Intervals", etc.
   const m = lbl.match(
     /^(\d+)×(\d+m\s+Reps|\d+km\s+(?:Reps|Intervals)|1km\s+Intervals|1min\s+Hill\s+Sprints|2min\s+Hill\s+Efforts)/
   );
   if (!m) return null;
   const reps = parseInt(m[1], 10);
   const tail = m[2];
-  if (/^400m/.test(tail))            return { kind: "reps400",     reps, restSec: 75,  min: 4, max: 12, label: "400m reps"     };
-  if (/^800m/.test(tail))            return { kind: "reps800",     reps, restSec: 90,  min: 3, max: 10, label: "800m reps"     };
-  if (/^1200m/.test(tail))           return { kind: "reps1200",    reps, restSec: 90,  min: 3, max: 8,  label: "1200m reps"   };
-  if (/^1km/.test(tail))             return { kind: "intervals",   reps, restSec: 90,  min: 3, max: 8,  label: "1km intervals" };
-  if (/^2km/.test(tail))             return { kind: "reps2k",      reps, restSec: 120, min: 2, max: 5,  label: "2km reps"      };
-  if (/Hill\s+Sprints/.test(tail))   return { kind: "hillSprints", reps, restSec: 0,   min: 4, max: 12, label: "hill sprints"  };
-  if (/Hill\s+Efforts/.test(tail))   return { kind: "hillRepeats", reps, restSec: 0,   min: 3, max: 10, label: "hill repeats"  };
+  if (/^400m/.test(tail))            return { kind: "reps400",     unit: "reps", value: reps, restSec: 75,  min: 4, max: 12, label: "400m reps"     };
+  if (/^800m/.test(tail))            return { kind: "reps800",     unit: "reps", value: reps, restSec: 90,  min: 3, max: 10, label: "800m reps"     };
+  if (/^1200m/.test(tail))           return { kind: "reps1200",    unit: "reps", value: reps, restSec: 90,  min: 3, max: 8,  label: "1200m reps"   };
+  if (/^1km/.test(tail))             return { kind: "intervals",   unit: "reps", value: reps, restSec: 90,  min: 3, max: 8,  label: "1km intervals" };
+  if (/^2km/.test(tail))             return { kind: "reps2k",      unit: "reps", value: reps, restSec: 120, min: 2, max: 5,  label: "2km reps"      };
+  if (/Hill\s+Sprints/.test(tail))   return { kind: "hillSprints", unit: "reps", value: reps, restSec: 0,   min: 4, max: 12, label: "hill sprints"  };
+  if (/Hill\s+Efforts/.test(tail))   return { kind: "hillRepeats", unit: "reps", value: reps, restSec: 0,   min: 3, max: 10, label: "hill repeats"  };
   return null;
 }
 
 /**
- * Regenerate a session from an edited rep count.
- * Returns the full session object (label, summary, detail, distance, estMins, garmin).
+ * Regenerate a session from an edited rep count OR minute count — dispatches
+ * on `kind` (see parseEditableSession). Returns the full session object
+ * (label/summary/detail/distance/estMins/garmin).
  */
-export function regenerateFromReps(W, kind, reps, restSec) {
+export function regenerateEditedSession(W, kind, value, restSec) {
   switch (kind) {
-    case "reps400":     return W.reps400(reps, restSec);
-    case "reps800":     return W.reps800(reps, restSec);
-    case "reps1200":    return W.reps1200(reps, restSec);
-    case "intervals":   return W.intervals(reps, restSec);
-    case "reps2k":      return W.reps2k(reps, restSec);
-    case "hillSprints": return W.hillSprints(reps);
-    case "hillRepeats": return W.hillRepeats(reps);
-    default:            return null;
+    case "reps400":      return W.reps400(value, restSec);
+    case "reps800":      return W.reps800(value, restSec);
+    case "reps1200":     return W.reps1200(value, restSec);
+    case "intervals":    return W.intervals(value, restSec);
+    case "reps2k":       return W.reps2k(value, restSec);
+    case "hillSprints":  return W.hillSprints(value);
+    case "hillRepeats":  return W.hillRepeats(value);
+    case "tempo":        return W.tempo(value);
+    case "tempoStrides": return W.tempoStrides(value);
+    case "fartlek":      return W.fartlek(value);
+    default:              return null;
   }
 }
 
@@ -266,20 +282,22 @@ export function makeW(paces) {
 
     // ── Tempo / threshold ───────────────────────────────────
 
-    tempo: (min) => ({
+    tempo: (min, wuKm = 2, cdKm = 2) => ({
       wtype: "tempo", label: `${min}min Tempo`,
-      distance: to99(4 + min * 60 / tp), estMins: 20 + min,
-      summary: `WU 2km · ${min}min @ ${fmtPace(tp)}/km · CD 2km`,
-      detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km.\n\n${min}min continuous tempo @ ${fmtPace(tp)}/km — comfortably hard, short phrases only.\n\nCool down 2km easy.\n\nIf you can speak in full sentences, you're going too easy.\nIf you can't speak at all, you're going too hard. Short phrases is the sweet spot.`,
-      garmin: [`WARM UP   — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `TEMPO     — Time: ${min}:00 | Pace: ${fmtPace(tp)}/km`, `COOL DOWN — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
+      distance: to99(wuKm + cdKm + min * 60 / tp), estMins: Math.round((wuKm + cdKm) * wucd / 60) + min,
+      summary: `WU ${wuKm}km · ${min}min @ ${fmtPace(tp)}/km · CD ${cdKm}km`,
+      detail: `Warm up ${wuKm}km easy @ ${fmtPace(wucd)}/km.\n\n${min}min continuous tempo @ ${fmtPace(tp)}/km — comfortably hard, short phrases only.\n\nCool down ${cdKm}km easy.\n\nIf you can speak in full sentences, you're going too easy.\nIf you can't speak at all, you're going too hard. Short phrases is the sweet spot.`
+        + (wuKm > 2 || cdKm > 2 ? `\n\n(Warm-up/cool-down stretched out a bit today to use the time you've got — the tempo block itself stays exactly what the plan calls for.)` : ""),
+      garmin: [`WARM UP   — Distance: ${wuKm.toFixed(2)}km | Pace: ${fmtPace(wucd)}/km`, `TEMPO     — Time: ${min}:00 | Pace: ${fmtPace(tp)}/km`, `COOL DOWN — Distance: ${cdKm.toFixed(2)}km | Pace: ${fmtPace(ep)}/km`],
     }),
 
-    tempoStrides: (min) => ({
+    tempoStrides: (min, wuKm = 2, cdKm = 2) => ({
       wtype: "tempo", label: `${min}min Tempo + Strides`,
-      distance: to99(4 + min * 60 / tp), estMins: 20 + min + 8,
-      summary: `WU 2km · ${min}min tempo · 4×1min strides · CD 2km`,
-      detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km.\n\n${min}min tempo @ ${fmtPace(tp)}/km.\n\nThen 4×1min strides @ ${fmtPace(pace400)}/km, 1min easy float between.\n\nCool down 2km easy.\n\nThe strides after tempo teach your legs to turn over fast when they're already tired.`,
-      garmin: [`WARM UP   — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `TEMPO     — Time: ${min}:00 | Pace: ${fmtPace(tp)}/km`, `REPEAT ×4:`, `  STRIDE  — Time: 1:00 | Pace: ${fmtPace(pace400)}/km`, `  FLOAT   — Time: 1:00 | Easy jog`, `COOL DOWN — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
+      distance: to99(wuKm + cdKm + min * 60 / tp), estMins: Math.round((wuKm + cdKm) * wucd / 60) + min + 8,
+      summary: `WU ${wuKm}km · ${min}min tempo · 4×1min strides · CD ${cdKm}km`,
+      detail: `Warm up ${wuKm}km easy @ ${fmtPace(wucd)}/km.\n\n${min}min tempo @ ${fmtPace(tp)}/km.\n\nThen 4×1min strides @ ${fmtPace(pace400)}/km, 1min easy float between.\n\nCool down ${cdKm}km easy.\n\nThe strides after tempo teach your legs to turn over fast when they're already tired.`
+        + (wuKm > 2 || cdKm > 2 ? `\n\n(Warm-up/cool-down stretched out a bit today to use the time you've got — the tempo block itself stays exactly what the plan calls for.)` : ""),
+      garmin: [`WARM UP   — Distance: ${wuKm.toFixed(2)}km | Pace: ${fmtPace(wucd)}/km`, `TEMPO     — Time: ${min}:00 | Pace: ${fmtPace(tp)}/km`, `REPEAT ×4:`, `  STRIDE  — Time: 1:00 | Pace: ${fmtPace(pace400)}/km`, `  FLOAT   — Time: 1:00 | Easy jog`, `COOL DOWN — Distance: ${cdKm.toFixed(2)}km | Pace: ${fmtPace(ep)}/km`],
     }),
 
     fartlek: (totalMin) => ({
@@ -332,23 +350,37 @@ export function makeW(paces) {
 
     // ── Hills ───────────────────────────────────────────────
 
-    hillSprints: (sets) => ({
-      wtype: "hills", label: `${sets}×1min Hill Sprints`,
-      distance: to99((40 + sets * 2.5) / 60 * (60 / wucd)),
-      estMins: 40 + Math.round(sets * 2.5),
-      summary: `WU 2km · ${sets}×1min max effort · walk back · CD 2km`,
-      detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km. Find a 5–8% grade hill.\n\n${sets}×1min max uphill sprint.\nWALK back down after each sprint (~90s) — this is your full recovery.\n\nCool down 2km easy.\n\nWalking back is not optional. Full recovery between reps is what makes these effective.`,
-      garmin: [`WARM UP    — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `REPEAT ×${sets}:`, `  SPRINT    — Time: 1:00 | Effort: Maximum uphill`, `  WALK DOWN — Time: 1:30 | Walk back to start — full recovery`, `COOL DOWN  — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
-    }),
+    hillSprints: (sets) => {
+      // WU/CD distance is exact (2km each, matches what's stated below).
+      // The hill+walk-back portion is genuinely hard to pin down — gradient
+      // and effort vary a lot — so this is a labelled estimate, not a fact:
+      // ~200m covered per hard 1min uphill sprint, same distance again
+      // walking back down (same hill, same distance, just slower).
+      const hillKmPerRep = 0.2;
+      const hillKm = to99(4 + sets * hillKmPerRep * 2);
+      return {
+        wtype: "hills", label: `${sets}×1min Hill Sprints`,
+        distance: hillKm, distanceIsEstimate: true, estMins: 40 + Math.round(sets * 2.5),
+        summary: `WU 2km · ${sets}×1min max effort · walk back · CD 2km`,
+        detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km. Find a 5–8% grade hill.\n\n${sets}×1min max uphill sprint.\nWALK back down after each sprint (~90s) — this is your full recovery.\n\nCool down 2km easy.\n\nWalking back is not optional. Full recovery between reps is what makes these effective.\n\n📏 Distance shown (~${hillKm}km) is an estimate — hill sprint distance varies a lot with gradient and effort. If you know the real distance from a GPS watch, edit it in manually.`,
+        garmin: [`WARM UP    — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `REPEAT ×${sets}:`, `  SPRINT    — Time: 1:00 | Effort: Maximum uphill`, `  WALK DOWN — Time: 1:30 | Walk back to start — full recovery`, `COOL DOWN  — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
+      };
+    },
 
-    hillRepeats: (sets) => ({
-      wtype: "hills", label: `${sets}×2min Hill Efforts`,
-      distance: to99((30 + sets * 4) / 60 * (60 / wucd)),
-      estMins: 30 + sets * 4,
-      summary: `WU 2km · ${sets}×2min hard uphill · walk back · CD 2km`,
-      detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km.\n\n${sets}×2min hard uphill effort at RPE 7–8.\nWalk back down to the start (~2min) as full recovery between reps.\n\nCool down 2km easy.\n\nRPE 7–8 means you could say a few words but not hold a conversation.`,
-      garmin: [`WARM UP    — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `REPEAT ×${sets}:`, `  EFFORT    — Time: 2:00 | Hard uphill (RPE 7–8)`, `  WALK BACK — Time: 2:00 | Walk back to start — full recovery`, `COOL DOWN  — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
-    }),
+    hillRepeats: (sets) => {
+      // Same approach as hillSprints — WU/CD exact, hill portion estimated.
+      // ~350m per hard 2min uphill effort (RPE 7-8, sustained not maximal),
+      // same again walking back down.
+      const hillKmPerRep = 0.35;
+      const hillKm = to99(4 + sets * hillKmPerRep * 2);
+      return {
+        wtype: "hills", label: `${sets}×2min Hill Efforts`,
+        distance: hillKm, distanceIsEstimate: true, estMins: 30 + sets * 4,
+        summary: `WU 2km · ${sets}×2min hard uphill · walk back · CD 2km`,
+        detail: `Warm up 2km easy @ ${fmtPace(wucd)}/km.\n\n${sets}×2min hard uphill effort at RPE 7–8.\nWalk back down to the start (~2min) as full recovery between reps.\n\nCool down 2km easy.\n\nRPE 7–8 means you could say a few words but not hold a conversation.\n\n📏 Distance shown (~${hillKm}km) is an estimate — hill effort distance varies a lot with gradient and effort. If you know the real distance from a GPS watch, edit it in manually.`,
+        garmin: [`WARM UP    — Distance: 2.00km | Pace: ${fmtPace(wucd)}/km`, `REPEAT ×${sets}:`, `  EFFORT    — Time: 2:00 | Hard uphill (RPE 7–8)`, `  WALK BACK — Time: 2:00 | Walk back to start — full recovery`, `COOL DOWN  — Distance: 2.00km | Pace: ${fmtPace(ep)}/km`],
+      };
+    },
 
     // ── Easy / long / social ────────────────────────────────
 
